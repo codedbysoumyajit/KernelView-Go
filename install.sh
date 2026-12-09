@@ -441,7 +441,11 @@ if [ "$DOWNLOAD_OK" = "false" ]; then
     warn "Prebuilt archive not found or download failed for $OS/$ARCH."
     if command -v go >/dev/null 2>&1; then
         info "Found Go compiler. Building and installing KernelView from source..."
-        GOBIN="$TARGET_DIR" go install "github.com/$REPO@$TARGET_TAG" || GOBIN="$TARGET_DIR" go install "github.com/$REPO@latest"
+        GO_BUILD_FLAGS=""
+        if [ "$OS" = "linux" ]; then
+            GO_BUILD_FLAGS="-buildmode=pie"
+        fi
+        GOBIN="$TARGET_DIR" go install $GO_BUILD_FLAGS "github.com/$REPO@$TARGET_TAG" || GOBIN="$TARGET_DIR" go install $GO_BUILD_FLAGS "github.com/$REPO@latest"
         success "KernelView built and installed successfully to $TARGET_DIR/$BINARY_NAME"
         exit 0
     else

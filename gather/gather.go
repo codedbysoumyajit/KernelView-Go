@@ -1286,37 +1286,78 @@ func getTerminal() string {
 }
 
 func getLinuxWM() string {
-	desktopSession := os.Getenv("DESKTOP_SESSION")
-	if desktopSession != "" {
-		lowerSession := strings.ToLower(desktopSession)
-		if strings.Contains(lowerSession, "gnome") {
-			return "Mutter (X11)"
-		}
-		if strings.Contains(lowerSession, "kde") || strings.Contains(lowerSession, "plasma") {
-			return "KWin (X11)"
-		}
-		if strings.Contains(lowerSession, "xfce") {
-			return "Xfwm4"
-		}
-		if strings.Contains(lowerSession, "cinnamon") {
-			return "Muffin"
-		}
-		if strings.Contains(lowerSession, "mate") {
-			return "Marco"
-		}
-		if strings.Contains(lowerSession, "lxqt") {
-			return "Openbox"
-		}
-		return titleCase(desktopSession)
+	sessionType := strings.ToLower(os.Getenv("XDG_SESSION_TYPE"))
+	waylandDisplay := os.Getenv("WAYLAND_DISPLAY")
+	isWayland := sessionType == "wayland" || (sessionType != "x11" && waylandDisplay != "")
+	isX11 := sessionType == "x11" || (!isWayland && os.Getenv("DISPLAY") != "")
+
+	protocolSuffix := ""
+	if isWayland {
+		protocolSuffix = " (Wayland)"
+	} else if isX11 {
+		protocolSuffix = " (X11)"
 	}
-	cmd := exec.Command("wmctrl", "-m")
-	if out, err := cmd.Output(); err == nil {
-		lines := strings.Split(string(out), "\n")
-		for _, line := range lines {
-			if strings.HasPrefix(line, "Name:") {
-				return strings.TrimSpace(strings.TrimPrefix(line, "Name:"))
+
+	if os.Getenv("HYPRLAND_INSTANCE_SIGNATURE") != "" {
+		return "Hyprland"
+	}
+	if os.Getenv("SWAYSOCK") != "" {
+		return "Sway"
+	}
+
+	currentDesktop := strings.ToLower(os.Getenv("XDG_CURRENT_DESKTOP"))
+	desktopSession := os.Getenv("DESKTOP_SESSION")
+	lowerSession := strings.ToLower(desktopSession)
+
+	combined := currentDesktop + " " + lowerSession
+	switch {
+	case strings.Contains(combined, "gnome"):
+		return "Mutter" + protocolSuffix
+	case strings.Contains(combined, "kde") || strings.Contains(combined, "plasma"):
+		return "KWin" + protocolSuffix
+	case strings.Contains(combined, "xfce"):
+		return "Xfwm4"
+	case strings.Contains(combined, "cinnamon"):
+		return "Muffin" + protocolSuffix
+	case strings.Contains(combined, "mate"):
+		return "Marco"
+	case strings.Contains(combined, "lxqt"):
+		return "Openbox"
+	case strings.Contains(combined, "hyprland"):
+		return "Hyprland"
+	case strings.Contains(combined, "sway"):
+		return "Sway"
+	case strings.Contains(combined, "cosmic"):
+		return "cosmic-comp"
+	case strings.Contains(combined, "niri"):
+		return "Niri"
+	case strings.Contains(combined, "river"):
+		return "River"
+	case strings.Contains(combined, "wayfire"):
+		return "Wayfire"
+	case strings.Contains(combined, "labwc"):
+		return "labwc"
+	case strings.Contains(combined, "wlroots"):
+		return "wlroots"
+	}
+
+	if !isWayland {
+		cmd := exec.Command("wmctrl", "-m")
+		if out, err := cmd.Output(); err == nil {
+			lines := strings.Split(string(out), "\n")
+			for _, line := range lines {
+				if strings.HasPrefix(line, "Name:") {
+					return strings.TrimSpace(strings.TrimPrefix(line, "Name:"))
+				}
 			}
 		}
+	}
+
+	if desktopSession != "" {
+		return titleCase(desktopSession) + protocolSuffix
+	}
+	if isWayland {
+		return "Wayland"
 	}
 	return "Unknown"
 }
@@ -1324,25 +1365,6 @@ func getLinuxWM() string {
 func getWindowManager() string {
 	switch runtime.GOOS {
 	case "linux", "freebsd", "openbsd", "netbsd":
-		if os.Getenv("WAYLAND_DISPLAY") != "" {
-			session := os.Getenv("XDG_SESSION_TYPE")
-			if session == "wayland" {
-				currentDesktop := os.Getenv("XDG_CURRENT_DESKTOP")
-				switch strings.ToLower(currentDesktop) {
-				case "gnome":
-					return "Mutter (Wayland)"
-				case "kde":
-					return "KWin (Wayland)"
-				case "sway":
-					return "Sway"
-				case "wlroots":
-					return "wlroots based"
-				case "hyprland":
-					return "Hyprland"
-				}
-				return "Wayland"
-			}
-		}
 		return getLinuxWM()
 	case "windows":
 		return "DWM"
@@ -1380,8 +1402,13 @@ func getDesktopEnvironment() string {
 	if de == "" {
 		de = os.Getenv("DESKTOP_SESSION")
 	}
-	de = strings.Replace(de, "plasmawayland", "Plasma (Wayland)", 1)
-	de = strings.Replace(de, "plasma", "Plasma (X11)", 1)
+	lowerDE := strings.ToLower(de)
+	if strings.Contains(lowerDE, "plasma") {
+		if os.Getenv("XDG_SESSION_TYPE") == "wayland" || os.Getenv("WAYLAND_DISPLAY") != "" || strings.Contains(lowerDE, "wayland") {
+			return "Plasma (Wayland)"
+		}
+		return "Plasma (X11)"
+	}
 	return titleCase(de)
 }
 
@@ -2582,11 +2609,7 @@ func GetSystemInfo(isFast bool) *SystemInfo {
 	go func() { defer wg.Done(); info.Resolution = getResolution() }()
 	go func() {
 		defer wg.Done()
-		if runtime.GOOS == "linux" {
-			info.WindowManager = getLinuxWM()
-		} else {
-			info.WindowManager = getWindowManager()
-		}
+		info.WindowManager = getWindowManager()
 	}()
 	go func() { defer wg.Done(); info.DE = getDesktopEnvironment() }()
 	go func() { defer wg.Done(); info.Terminal = getTerminal() }()

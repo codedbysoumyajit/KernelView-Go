@@ -7,10 +7,25 @@ before:
     - go mod tidy
 
 builds:
-  - env:
+  - id: linux
+    env:
       - CGO_ENABLED=0
     goos:
       - linux
+    goarch:
+      - amd64
+      - arm64
+    binary: kernelview
+    flags:
+      - -trimpath
+      - -buildmode=pie
+    ldflags:
+      - -s -w -X main.version={{.Version}}
+
+  - id: default
+    env:
+      - CGO_ENABLED=0
+    goos:
       - windows
       - darwin
       - freebsd
