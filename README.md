@@ -166,13 +166,12 @@ Measured real wall-clock latency on Linux hardware:
 | **macOS** (Sonoma, Ventura, Monterey, etc.) | Apple Silicon (`arm64`), Intel (`amd64`) | Native (Full support) |
 | **Windows** (Windows 11, 10, Server) | `amd64`, `arm64`, `386` | Native (Registry & Console) |
 | **BSD** (FreeBSD, OpenBSD, NetBSD, DragonFly) | `amd64`, `arm64` | Native (sysctl & kvm) |
-| **Android / Termux** | `arm64`, `arm`, `amd64` | Native (`$PREFIX/bin`) |
 
 ---
 
 ## 💻 Installation
 
-### ⚡ One-Line Install Script (Linux, macOS, BSD, Android/Termux)
+### ⚡ One-Line Install Script (Linux, macOS, BSD)
 The universal installer automatically detects your OS, architecture, and existing installation, offering seamless upgrades:
 
 ```bash

@@ -146,8 +146,8 @@ type ipAPIResponse struct {
 
 // --- Internal Helper Functions ---
 
-func runCommand(name string, arg ...string) string {
-	ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+func runCommandTimeout(timeout time.Duration, name string, arg ...string) string {
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, name, arg...)
 	cmd.Stderr = nil
@@ -156,6 +156,10 @@ func runCommand(name string, arg ...string) string {
 		return ""
 	}
 	return strings.TrimSpace(string(out))
+}
+
+func runCommand(name string, arg ...string) string {
+	return runCommandTimeout(500*time.Millisecond, name, arg...)
 }
 
 func titleCase(s string) string {
@@ -255,7 +259,7 @@ func getHostModel() string {
 			}
 		}
 		if content, err := os.ReadFile("/sys/firmware/devicetree/base/model"); err == nil {
-			name := strings.TrimSpace(string(content))
+			name := strings.TrimRight(string(content), "\x00 \t\r\n")
 			if name != "" {
 				return name
 			}
@@ -273,6 +277,9 @@ func getHostModel() string {
 			if len(lines) > 1 && strings.TrimSpace(lines[1]) != "" {
 				return strings.TrimSpace(lines[1])
 			}
+		}
+		if model := runCommandTimeout(1500*time.Millisecond, "powershell", "-NoProfile", "-NonInteractive", "-Command", "(Get-CimInstance Win32_ComputerSystem).Model"); model != "" {
+			return model
 		}
 	case "freebsd", "openbsd", "netbsd":
 		if model := runCommand("sysctl", "-n", "hw.model"); model != "" {
@@ -367,13 +374,46 @@ func gatherHostInfo(info *SystemInfo, wg *sync.WaitGroup) {
 	info.Hostname, _ = os.Hostname()
 }
 
+func decodeARMCPU(implementer, part string) string {
+	impl := strings.ToLower(strings.TrimPrefix(strings.TrimSpace(implementer), "0x"))
+	p := strings.ToLower(strings.TrimPrefix(strings.TrimSpace(part), "0x"))
+	switch impl {
+	case "41": // ARM Ltd.
+		armParts := map[string]string{
+			"d03": "ARM Cortex-A53", "d04": "ARM Cortex-A35", "d05": "ARM Cortex-A55",
+			"d07": "ARM Cortex-A57", "d08": "ARM Cortex-A72", "d09": "ARM Cortex-A73",
+			"d0a": "ARM Cortex-A75", "d0b": "ARM Cortex-A76", "d0c": "ARM Neoverse-N1",
+			"d0d": "ARM Cortex-A77", "d40": "ARM Neoverse-V1", "d41": "ARM Cortex-A78",
+			"d44": "ARM Cortex-X1", "d46": "ARM Cortex-A510", "d47": "ARM Cortex-A710",
+			"d48": "ARM Cortex-X2", "d49": "ARM Neoverse-N2", "d4d": "ARM Cortex-A715",
+			"d4e": "ARM Cortex-X3", "d4f": "ARM Neoverse-V2", "d80": "ARM Cortex-A520",
+			"d81": "ARM Cortex-A720", "d82": "ARM Cortex-X4",
+		}
+		if name, ok := armParts[p]; ok {
+			return name
+		}
+		return "ARMv8 Processor"
+	case "61": // Apple
+		return "Apple Silicon"
+	case "51": // Qualcomm
+		return "Qualcomm Snapdragon / Kryo"
+	case "4e": // NVIDIA
+		return "NVIDIA Carmel"
+	case "42": // Broadcom
+		return "Broadcom ARM"
+	case "43": // Cavium
+		return "Cavium ThunderX"
+	}
+	return ""
+}
+
 func getLinuxCPUInfo() (model string, speed string, coresThreads string) {
 	data, err := os.ReadFile("/proc/cpuinfo")
 	if err != nil {
 		return "", "", ""
 	}
 	lines := strings.Split(string(data), "\n")
-	var cpuModel string
+	var cpuModel, uarch, isa, armImpl, armPart string
 	var mhz float64
 	processors := 0
 	coreIDs := make(map[string]bool)
@@ -384,6 +424,22 @@ func getLinuxCPUInfo() (model string, speed string, coresThreads string) {
 			parts := strings.SplitN(line, ":", 2)
 			if len(parts) == 2 && cpuModel == "" {
 				cpuModel = strings.TrimSpace(parts[1])
+			}
+		} else if strings.HasPrefix(line, "uarch") && uarch == "" {
+			if parts := strings.SplitN(line, ":", 2); len(parts) == 2 {
+				uarch = strings.TrimSpace(parts[1])
+			}
+		} else if strings.HasPrefix(line, "isa") && isa == "" {
+			if parts := strings.SplitN(line, ":", 2); len(parts) == 2 {
+				isa = strings.TrimSpace(parts[1])
+			}
+		} else if strings.HasPrefix(line, "CPU implementer") && armImpl == "" {
+			if parts := strings.SplitN(line, ":", 2); len(parts) == 2 {
+				armImpl = strings.TrimSpace(parts[1])
+			}
+		} else if strings.HasPrefix(line, "CPU part") && armPart == "" {
+			if parts := strings.SplitN(line, ":", 2); len(parts) == 2 {
+				armPart = strings.TrimSpace(parts[1])
 			}
 		}
 		if strings.HasPrefix(line, "cpu MHz") {
@@ -399,6 +455,32 @@ func getLinuxCPUInfo() (model string, speed string, coresThreads string) {
 			parts := strings.SplitN(line, ":", 2)
 			if len(parts) == 2 {
 				coreIDs[strings.TrimSpace(parts[1])] = true
+			}
+		}
+	}
+
+	if cpuModel == "" {
+		if decoded := decodeARMCPU(armImpl, armPart); decoded != "" {
+			cpuModel = decoded
+		} else if uarch != "" {
+			cpuModel = uarch
+		} else if isa != "" {
+			cpuModel = "RISC-V (" + isa + ")"
+		} else if b, err := os.ReadFile("/sys/firmware/devicetree/base/model"); err == nil {
+			cpuModel = strings.TrimRight(string(b), "\x00 \t\r\n")
+		}
+	}
+
+	if mhz == 0 {
+		for _, freqPath := range []string{
+			"/sys/devices/system/cpu/cpu0/cpufreq/cpuinfo_max_freq",
+			"/sys/devices/system/cpu/cpu0/cpufreq/scaling_cur_freq",
+		} {
+			if b, err := os.ReadFile(freqPath); err == nil {
+				if khz, err := strconv.ParseFloat(strings.TrimSpace(string(b)), 64); err == nil && khz > 0 {
+					mhz = khz / 1000.0
+					break
+				}
 			}
 		}
 	}
@@ -436,7 +518,7 @@ func gatherCPUInfo(info *SystemInfo, wg *sync.WaitGroup, isFast bool) {
 		}
 	}
 
-	if info.CPU == "" || info.CPU == "Unknown Processor" || strings.HasPrefix(info.CPU, "ARMv") || strings.HasPrefix(info.CPU, "AArch64") {
+	if info.CPU == "" || info.CPU == "Unknown Processor" || (runtime.GOOS != "linux" && (strings.HasPrefix(info.CPU, "ARMv") || strings.HasPrefix(info.CPU, "AArch64"))) {
 		cpuStats, err := cpu.Info()
 		if err == nil && len(cpuStats) > 0 {
 			if cpuStats[0].ModelName != "" {
@@ -630,12 +712,14 @@ func getOSInfo() string {
 			}
 			return prodName
 		}
-		productName := runCommand("wmic", "os", "get", "Caption")
-		if productName != "" {
+		if productName := runCommand("wmic", "os", "get", "Caption"); productName != "" {
 			lines := strings.Split(productName, "\n")
 			if len(lines) > 1 && strings.TrimSpace(lines[1]) != "" {
 				return strings.TrimPrefix(strings.TrimSpace(lines[1]), "Microsoft ")
 			}
+		}
+		if productName := runCommandTimeout(1500*time.Millisecond, "powershell", "-NoProfile", "-NonInteractive", "-Command", "(Get-CimInstance Win32_OperatingSystem).Caption"); productName != "" {
+			return strings.TrimPrefix(productName, "Microsoft ")
 		}
 	case "darwin":
 		// Fast plist reading
@@ -888,11 +972,19 @@ func getGPUInfo() string {
 				return strings.Join(gpus, ", ")
 			}
 		}
+		if psOut := runCommandTimeout(1500*time.Millisecond, "powershell", "-NoProfile", "-NonInteractive", "-Command", "(Get-CimInstance Win32_VideoController).Name -join ', '"); psOut != "" {
+			return psOut
+		}
 		return "Unknown"
 	case "linux":
 		return getLinuxGPU()
 	case "darwin":
-		out := runCommand("system_profiler", "SPDisplaysDataType")
+		if runtime.GOARCH == "arm64" {
+			if cpuBrand := runCommand("sysctl", "-n", "machdep.cpu.brand_string"); strings.Contains(cpuBrand, "Apple") {
+				return cpuBrand + " GPU"
+			}
+		}
+		out := runCommandTimeout(1500*time.Millisecond, "system_profiler", "SPDisplaysDataType")
 		if out != "" {
 			lines := strings.Split(out, "\n")
 			var gpus []string
@@ -1120,7 +1212,7 @@ func getResolution() string {
 			}
 		}
 		if res == "" {
-			output := runCommand("powershell", "-NoProfile", "-NonInteractive", "-Command", "(Get-CimInstance Win32_VideoController).CurrentHorizontalResolution,(Get-CimInstance Win32_VideoController).CurrentVerticalResolution -join 'x'")
+			output := runCommandTimeout(1500*time.Millisecond, "powershell", "-NoProfile", "-NonInteractive", "-Command", "(Get-CimInstance Win32_VideoController | Where-Object { $_.CurrentHorizontalResolution } | Select-Object -First 1) | ForEach-Object { \"$($_.CurrentHorizontalResolution)x$($_.CurrentVerticalResolution)\" }")
 			if output != "" {
 				res = strings.TrimSpace(output)
 			}
@@ -1128,7 +1220,7 @@ func getResolution() string {
 	case "linux":
 		res = getLinuxResolution()
 	case "darwin":
-		out := runCommand("system_profiler", "SPDisplaysDataType")
+		out := runCommandTimeout(1500*time.Millisecond, "system_profiler", "SPDisplaysDataType")
 		if out != "" {
 			lines := strings.Split(out, "\n")
 			for _, l := range lines {
@@ -1951,7 +2043,15 @@ func GetPackageCounts() string {
 }
 
 func getDisk() string {
-	d, err := disk.Usage("/")
+	mountPath := "/"
+	if runtime.GOOS == "windows" {
+		drive := os.Getenv("SystemDrive")
+		if drive == "" {
+			drive = "C:"
+		}
+		mountPath = drive + `\`
+	}
+	d, err := disk.Usage(mountPath)
 	if err != nil {
 		return "N/A"
 	}
@@ -1982,13 +2082,30 @@ func getTemperatures() string {
 	if err != nil || len(temps) == 0 {
 		return ""
 	}
+	var fallback float64
 	for _, temp := range temps {
+		if temp.Temperature <= 0 || temp.Temperature > 130 {
+			continue
+		}
+		if fallback == 0 {
+			fallback = temp.Temperature
+		}
 		lowerKey := strings.ToLower(temp.SensorKey)
-		if strings.Contains(lowerKey, "core") || strings.Contains(lowerKey, "cpu") || strings.Contains(lowerKey, "package") {
+		if strings.Contains(lowerKey, "core") ||
+			strings.Contains(lowerKey, "cpu") ||
+			strings.Contains(lowerKey, "package") ||
+			strings.Contains(lowerKey, "tctl") ||
+			strings.Contains(lowerKey, "tdie") ||
+			strings.Contains(lowerKey, "k10temp") ||
+			strings.Contains(lowerKey, "zenpower") ||
+			strings.Contains(lowerKey, "soc") {
 			return fmt.Sprintf("%.1f °C", temp.Temperature)
 		}
 	}
-	return fmt.Sprintf("%.1f °C", temps[0].Temperature)
+	if fallback > 0 {
+		return fmt.Sprintf("%.1f °C", fallback)
+	}
+	return ""
 }
 
 // --- Network Specific Functions ---
@@ -3308,7 +3425,15 @@ func (lt *LiveTracker) GetMetrics() (*LiveMetrics, error) {
 
 	// 4. Disk (cached for 5 seconds)
 	if time.Since(lt.lastDiskUpdate) >= 5*time.Second || lt.lastDiskUpdate.IsZero() {
-		d, err := disk.Usage("/")
+		mountPath := "/"
+		if runtime.GOOS == "windows" {
+			drive := os.Getenv("SystemDrive")
+			if drive == "" {
+				drive = "C:"
+			}
+			mountPath = drive + `\`
+		}
+		d, err := disk.Usage(mountPath)
 		if err == nil {
 			lt.cachedDiskTotal = d.Total
 			lt.cachedDiskUsed = d.Used
@@ -4357,16 +4482,18 @@ func getAMDOrIntelTemp(cardName string) float64 {
 		}
 	}
 
-	// 2. Global /sys/class/hwmon search for GPU-specific sensors
+	// 2. Single-pass /sys/class/hwmon search for GPU sensors, then CPU/SoC iGPU fallback
 	if files, err := os.ReadDir("/sys/class/hwmon"); err == nil {
+		var cpuFallback float64
 		for _, f := range files {
-			base := fmt.Sprintf("/sys/class/hwmon/%s", f.Name())
+			base := filepath.Join("/sys/class/hwmon", f.Name())
 			nameBytes, err := os.ReadFile(filepath.Join(base, "name"))
 			if err != nil {
 				continue
 			}
 			sensorName := strings.ToLower(strings.TrimSpace(string(nameBytes)))
-			if sensorName == "amdgpu" || sensorName == "radeon" || sensorName == "nouveau" || sensorName == "i915" || sensorName == "xe" {
+			switch sensorName {
+			case "amdgpu", "radeon", "nouveau", "i915", "xe":
 				for _, tFile := range []string{"temp1_input", "temp2_input"} {
 					if b, err := os.ReadFile(filepath.Join(base, tFile)); err == nil {
 						if mVal, err := strconv.ParseFloat(strings.TrimSpace(string(b)), 64); err == nil && mVal > 0 {
@@ -4374,37 +4501,29 @@ func getAMDOrIntelTemp(cardName string) float64 {
 						}
 					}
 				}
-			}
-		}
-	}
-
-	// 3. Fallback for Integrated GPUs (iGPUs) sharing the CPU/SoC thermal package
-	if files, err := os.ReadDir("/sys/class/hwmon"); err == nil {
-		for _, f := range files {
-			base := fmt.Sprintf("/sys/class/hwmon/%s", f.Name())
-			nameBytes, err := os.ReadFile(filepath.Join(base, "name"))
-			if err != nil {
-				continue
-			}
-			sensorName := strings.ToLower(strings.TrimSpace(string(nameBytes)))
-			if sensorName == "coretemp" || sensorName == "k10temp" || sensorName == "zenpower" || sensorName == "cpu_thermal" {
-				if b, err := os.ReadFile(filepath.Join(base, "temp1_input")); err == nil {
-					if mVal, err := strconv.ParseFloat(strings.TrimSpace(string(b)), 64); err == nil && mVal > 0 {
-						return mVal / 1000.0
+			case "coretemp", "k10temp", "zenpower", "cpu_thermal":
+				if cpuFallback == 0 {
+					if b, err := os.ReadFile(filepath.Join(base, "temp1_input")); err == nil {
+						if mVal, err := strconv.ParseFloat(strings.TrimSpace(string(b)), 64); err == nil && mVal > 0 {
+							cpuFallback = mVal / 1000.0
+						}
 					}
 				}
 			}
 		}
+		if cpuFallback > 0 {
+			return cpuFallback
+		}
 	}
 
-	// 4. Linux thermal zone fallback
+	// 3. Linux thermal zone fallback
 	if files, err := os.ReadDir("/sys/class/thermal"); err == nil {
 		for _, f := range files {
 			if strings.HasPrefix(f.Name(), "thermal_zone") {
-				tzPath := fmt.Sprintf("/sys/class/thermal/%s", f.Name())
+				tzPath := filepath.Join("/sys/class/thermal", f.Name())
 				typeBytes, _ := os.ReadFile(filepath.Join(tzPath, "type"))
 				tzType := strings.ToLower(strings.TrimSpace(string(typeBytes)))
-				if strings.Contains(tzType, "gpu") || strings.Contains(tzType, "soc") || strings.Contains(tzType, "pkg") {
+				if strings.Contains(tzType, "gpu") || strings.Contains(tzType, "soc") || strings.Contains(tzType, "pkg") || strings.Contains(tzType, "cpu") {
 					if b, err := os.ReadFile(filepath.Join(tzPath, "temp")); err == nil {
 						if mVal, err := strconv.ParseFloat(strings.TrimSpace(string(b)), 64); err == nil && mVal > 0 {
 							if mVal > 1000 {

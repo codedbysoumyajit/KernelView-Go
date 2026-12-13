@@ -87,13 +87,13 @@ Every diagnostic flag and data pipeline has been optimized:
 * **Existing Installation & Upgrade Detection**: Automatically detects installed copies of `kernelview`, compares versions, and prompts to upgrade in-place.
 * **Pre-Release Channel Detection**: When a pre-release (beta/nightly) is detected on GitHub, the installer asks the user whether to install **Stable** or **Beta/Nightly**.
 * **Piped Stdin Safe**: Safely reads from `/dev/tty` when executed via `curl ... | sh` or `irm ... | iex`, with clean non-interactive fallback for CI.
-* **Broad Architecture Coverage**: Linux (glibc & musl/Alpine), macOS (Apple Silicon & Intel), BSDs (FreeBSD, OpenBSD, NetBSD, DragonFly), Android/Termux, and Windows (x64, ARM64, x86).
+* **Broad Architecture Coverage**: Linux (glibc & musl/Alpine), macOS (Apple Silicon & Intel), BSDs (FreeBSD, OpenBSD, NetBSD, DragonFly), and Windows (x64, ARM64, x86).
 
 ---
 
 ## 📥 Installation & Upgrades
 
-### Quick Install (Linux, macOS, BSD, Android/Termux)
+### Quick Install (Linux, macOS, BSD)
 ```bash
 # Standard install / upgrade:
 curl -fsSL https://raw.githubusercontent.com/codedbysoumyajit/KernelView-Go/main/install.sh | sh

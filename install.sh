@@ -1,6 +1,6 @@
 #!/bin/sh
 # KernelView Go - Multi-OS Installation & Update Script
-# Supported OS: Linux (glibc & musl/Alpine), macOS (Darwin), FreeBSD, OpenBSD, NetBSD, Android (Termux)
+# Supported OS: Linux (glibc & musl/Alpine), macOS (Darwin), FreeBSD, OpenBSD, NetBSD
 # Supported Arch: x86_64/amd64, aarch64/arm64, i386/386, armv7/arm, riscv64
 #
 # Quick Run:
@@ -166,19 +166,11 @@ case "$OS_RAW" in
     DragonFly)
         OS="freebsd" # DragonFly BSD supports FreeBSD ELF binaries
         ;;
-    *)
+        *)
         error "Unsupported operating system: $OS_RAW"
         exit 1
         ;;
 esac
-
-# Check for Termux on Android
-IS_TERMUX=false
-if [ -n "$PREFIX" ] && [ -d "$PREFIX/bin" ] && [ "$OS" = "linux" ]; then
-    IS_TERMUX=true
-elif [ "$(uname -o 2>/dev/null)" = "Android" ]; then
-    IS_TERMUX=true
-fi
 
 # 2. Detect Architecture
 ARCH_RAW="$(uname -m)"
@@ -203,7 +195,7 @@ case "$ARCH_RAW" in
         ;;
 esac
 
-info "Detected system: $OS ($ARCH)"$( [ "$IS_TERMUX" = "true" ] && echo " [Termux environment]" )
+info "Detected system: $OS ($ARCH)"
 
 # 3. Detect downloader (curl or wget)
 if command -v curl >/dev/null 2>&1; then
@@ -226,8 +218,7 @@ else
         /usr/local/bin/"$BINARY_NAME" \
         /usr/bin/"$BINARY_NAME" \
         "$HOME/.local/bin/$BINARY_NAME" \
-        "$HOME/bin/$BINARY_NAME" \
-        "${PREFIX:-/data/data/com.termux/files/usr}/bin/$BINARY_NAME"; do
+        "$HOME/bin/$BINARY_NAME"; do
         if [ -x "$candidate" ]; then
             EXISTING_BIN="$candidate"
             break
@@ -378,8 +369,6 @@ if [ -n "$CUSTOM_DIR" ]; then
 elif [ -n "$EXISTING_BIN" ]; then
     # Update in-place in existing binary's folder
     TARGET_DIR="$(dirname "$EXISTING_BIN")"
-elif [ "$IS_TERMUX" = "true" ]; then
-    TARGET_DIR="${PREFIX}/bin"
 elif [ "$FORCE_USER" = "true" ]; then
     TARGET_DIR="$HOME/.local/bin"
 elif [ "$(id -u)" -eq 0 ]; then
@@ -441,11 +430,7 @@ if [ "$DOWNLOAD_OK" = "false" ]; then
     warn "Prebuilt archive not found or download failed for $OS/$ARCH."
     if command -v go >/dev/null 2>&1; then
         info "Found Go compiler. Building and installing KernelView from source..."
-        GO_BUILD_FLAGS=""
-        if [ "$OS" = "linux" ]; then
-            GO_BUILD_FLAGS="-buildmode=pie"
-        fi
-        GOBIN="$TARGET_DIR" go install $GO_BUILD_FLAGS "github.com/$REPO@$TARGET_TAG" || GOBIN="$TARGET_DIR" go install $GO_BUILD_FLAGS "github.com/$REPO@latest"
+        GOBIN="$TARGET_DIR" go install "github.com/$REPO@$TARGET_TAG" || GOBIN="$TARGET_DIR" go install "github.com/$REPO@latest"
         success "KernelView built and installed successfully to $TARGET_DIR/$BINARY_NAME"
         exit 0
     else
