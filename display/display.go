@@ -1681,6 +1681,32 @@ func DisplayLayout(logoKey string, infoLines []string, theme Theme) {
 // --- Display Functions ---
 
 // DisplaySystemInfo formats and prints the system info (exported).
+func splitGPUs(gpuStr string) []string {
+	if !strings.Contains(gpuStr, ", ") {
+		return []string{gpuStr}
+	}
+	parts := strings.Split(gpuStr, ", ")
+	var gpus []string
+	for _, p := range parts {
+		if t := strings.TrimSpace(p); t != "" {
+			gpus = append(gpus, t)
+		}
+	}
+	if len(gpus) == 0 {
+		return []string{gpuStr}
+	}
+	return gpus
+}
+
+func appendKeyValueLine(infoLines []string, key, val string, termWidth, logoWidth int, theme Theme) []string {
+	valAllowed := termWidth - logoWidth - 3 - len(key) - 4
+	if valAllowed > 5 {
+		val = truncateString(val, valAllowed)
+	}
+	line := fmt.Sprintf("%s%s%s: %s%s%s", theme.Key, key, theme.Reset, theme.Value, val, theme.Reset)
+	return append(infoLines, line)
+}
+
 func DisplaySystemInfo(info *gather.SystemInfo, theme Theme) {
 
 	distroKey := getDistroKey()
@@ -1740,13 +1766,13 @@ func DisplaySystemInfo(info *gather.SystemInfo, theme Theme) {
 	for _, item := range items {
 		val := strings.TrimSpace(item.Value)
 		if val != "" && val != "Unknown" && val != "None" && val != "N/A" && val != "None detected" && val != "0GB/0GB (0.0%)" && val != "0GB / 0GB (0.0%)" {
-			// Pre-truncate the value so it fits perfectly on the right panel
-			valAllowed := termWidth - logoWidth - 3 - len(item.Key) - 4
-			if valAllowed > 5 {
-				val = truncateString(val, valAllowed)
+			if item.Key == "GPU" {
+				for _, gpu := range splitGPUs(val) {
+					infoLines = appendKeyValueLine(infoLines, item.Key, gpu, termWidth, logoWidth, theme)
+				}
+			} else {
+				infoLines = appendKeyValueLine(infoLines, item.Key, val, termWidth, logoWidth, theme)
 			}
-			line := fmt.Sprintf("%s%s%s: %s%s%s", theme.Key, item.Key, theme.Reset, theme.Value, val, theme.Reset)
-			infoLines = append(infoLines, line)
 		}
 	}
 
@@ -2009,12 +2035,13 @@ func DisplayGPUInfo(info *gather.GPUDetails, theme Theme) {
 	for _, item := range items {
 		val := strings.TrimSpace(item.Value)
 		if val != "" && val != "Unknown" && val != "None" && val != "N/A" {
-			valAllowed := termWidth - logoWidth - 3 - len(item.Key) - 4
-			if valAllowed > 5 {
-				val = truncateString(val, valAllowed)
+			if item.Key == "GPU Model" {
+				for _, gpu := range splitGPUs(val) {
+					infoLines = appendKeyValueLine(infoLines, item.Key, gpu, termWidth, logoWidth, theme)
+				}
+			} else {
+				infoLines = appendKeyValueLine(infoLines, item.Key, val, termWidth, logoWidth, theme)
 			}
-			line := fmt.Sprintf("%s%s%s: %s%s%s", theme.Key, item.Key, theme.Reset, theme.Value, val, theme.Reset)
-			infoLines = append(infoLines, line)
 		}
 	}
 
@@ -2156,12 +2183,13 @@ func DisplayKernelInfo(info *gather.KernelDetails, theme Theme) {
 	for _, item := range items {
 		val := strings.TrimSpace(item.Value)
 		if val != "" && val != "Unknown" && val != "None" && val != "N/A" {
-			valAllowed := termWidth - logoWidth - 3 - len(item.Key) - 4
-			if valAllowed > 5 {
-				val = truncateString(val, valAllowed)
+			if item.Key == "GPU Model" {
+				for _, gpu := range splitGPUs(val) {
+					infoLines = appendKeyValueLine(infoLines, item.Key, gpu, termWidth, logoWidth, theme)
+				}
+			} else {
+				infoLines = appendKeyValueLine(infoLines, item.Key, val, termWidth, logoWidth, theme)
 			}
-			line := fmt.Sprintf("%s%s%s: %s%s%s", theme.Key, item.Key, theme.Reset, theme.Value, val, theme.Reset)
-			infoLines = append(infoLines, line)
 		}
 	}
 

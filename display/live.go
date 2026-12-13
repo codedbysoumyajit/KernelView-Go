@@ -631,8 +631,13 @@ func (ld *LiveDisplay) renderDashboard(metrics *gather.LiveMetrics, theme Theme,
 	leftW := (ld.termWidth - 3) / 2
 	rightW := ld.termWidth - leftW - 3
 
+	gpus := splitGPUs(ld.static.GPU)
+
 	// --- Left Column: Box 1 (System & Hardware) + Box 2 (Network Info) ---
 	sysBoxH := (availableHeight * 11) / 20
+	if len(gpus) > 1 && availableHeight-(sysBoxH+len(gpus)-1) >= 8 {
+		sysBoxH += len(gpus) - 1
+	}
 	if sysBoxH < 8 {
 		sysBoxH = 8
 	}
@@ -656,7 +661,11 @@ func (ld *LiveDisplay) renderDashboard(metrics *gather.LiveMetrics, theme Theme,
 		formatKeyVal("Kernel", ld.static.Kernel, leftW-4, theme),
 		formatKeyVal("Uptime", metrics.Uptime, leftW-4, theme),
 		formatKeyVal("CPU", ld.static.CPU, leftW-4, theme),
-		formatKeyVal("GPU", ld.static.GPU, leftW-4, theme),
+	}
+	for _, gpu := range gpus {
+		sysLines = append(sysLines, formatKeyVal("GPU", gpu, leftW-4, theme))
+	}
+	sysLines = append(sysLines,
 		formatKeyVal("Memory", ld.static.RAM, leftW-4, theme),
 		formatKeyVal("DE / WM", wmDe, leftW-4, theme),
 		formatKeyVal("Resolution", func() string {
@@ -669,7 +678,7 @@ func (ld *LiveDisplay) renderDashboard(metrics *gather.LiveMetrics, theme Theme,
 		formatKeyVal("Packages", ld.static.Packages, leftW-4, theme),
 		formatKeyVal("Local IP", ld.static.IPAddress, leftW-4, theme),
 		formatKeyVal("Virt / Locale", fmt.Sprintf("%s / %s", ld.static.Virtualization, ld.static.Locale), leftW-4, theme),
-	}
+	)
 	sysBox := drawBox("◆ System & Hardware", sysLines, leftW, sysBoxH, theme)
 
 	// Clean Network Information Box
@@ -689,6 +698,9 @@ func (ld *LiveDisplay) renderDashboard(metrics *gather.LiveMetrics, theme Theme,
 	resBoxH := 8
 	if metrics.GPUMetrics.HasGPU {
 		resBoxH = 9
+		if metrics.GPUMetrics.HasDedicatedVRAM && metrics.GPUMetrics.GPUMemTotal > 0 {
+			resBoxH++
+		}
 	}
 	if metrics.SwapTotal > 0 {
 		resBoxH++
@@ -741,6 +753,13 @@ func (ld *LiveDisplay) renderDashboard(metrics *gather.LiveMetrics, theme Theme,
 			fmt.Sprintf("%sGPU Usage%s\033[90m:%s", theme.Key, theme.Reset, theme.Reset),
 			drawCleanBar(metrics.GPUMetrics.GPUUsage, barW),
 			gpuTempStr))
+		if metrics.GPUMetrics.HasDedicatedVRAM && metrics.GPUMetrics.GPUMemTotal > 0 {
+			resLines = append(resLines, fmt.Sprintf("%-10s %s  \033[38;5;244m%s / %s\033[0m",
+				fmt.Sprintf("%sVRAM     %s\033[90m:%s", theme.Key, theme.Reset, theme.Reset),
+				drawCleanBar(metrics.GPUMetrics.GPUMemUsage, barW),
+				gather.FormatBytes(metrics.GPUMetrics.GPUMemUsed*1024*1024),
+				gather.FormatBytes(metrics.GPUMetrics.GPUMemTotal*1024*1024)))
+		}
 	}
 
 	resBox := drawBox("◈ Resource Monitor", resLines, rightW, resBoxH, theme)
@@ -806,6 +825,13 @@ func (ld *LiveDisplay) renderDashboardSingleCol(metrics *gather.LiveMetrics, the
 	resLines = append(resLines, fmt.Sprintf("%-10s %s", "Disk (/):", drawCleanBar(metrics.DiskPercent, barW)))
 	if metrics.GPUMetrics.HasGPU {
 		resLines = append(resLines, fmt.Sprintf("%-10s %s", "GPU Usage:", drawCleanBar(metrics.GPUMetrics.GPUUsage, barW)))
+		if metrics.GPUMetrics.HasDedicatedVRAM && metrics.GPUMetrics.GPUMemTotal > 0 {
+			resLines = append(resLines, fmt.Sprintf("%-10s %s %s / %s",
+				"VRAM:",
+				drawCleanBar(metrics.GPUMetrics.GPUMemUsage, barW),
+				gather.FormatBytes(metrics.GPUMetrics.GPUMemUsed*1024*1024),
+				gather.FormatBytes(metrics.GPUMetrics.GPUMemTotal*1024*1024)))
+		}
 	}
 
 	resH := len(resLines) + 2

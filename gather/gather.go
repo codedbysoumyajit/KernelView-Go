@@ -3567,19 +3567,30 @@ func (lt *LiveTracker) GetMetrics() (*LiveMetrics, error) {
 		}
 		gpuMetrics = lt.cachedGPUMetrics
 	} else {
-		// Periodically refresh temperature from hwmon
-		if time.Since(lt.lastGPUUpdate) >= 2*time.Second || lt.lastGPUUpdate.IsZero() {
-			gpuMetrics.GPUTemp = getAMDOrIntelTemp("")
-			lt.cachedGPUMetrics.GPUTemp = gpuMetrics.GPUTemp
-			lt.lastGPUUpdate = time.Now()
-		} else {
-			gpuMetrics.GPUTemp = lt.cachedGPUMetrics.GPUTemp
-		}
-		if gpuMetrics.GPUMemTotal == 0 && metrics.RAMTotal > 0 {
-			gpuMetrics.GPUMemTotal = metrics.RAMTotal / (1024 * 1024)
-			if gpuMetrics.GPUMemTotal > 0 {
-				gpuMetrics.GPUMemUsage = (float64(gpuMetrics.GPUMemUsed) / float64(gpuMetrics.GPUMemTotal)) * 100.0
+		// Periodically refresh temperature and dedicated GPU VRAM (e.g. hybrid iGPU + dGPU systems)
+		if time.Since(lt.lastGPUUpdate) >= 1500*time.Millisecond || lt.lastGPUUpdate.IsZero() {
+			lt.cachedGPUMetrics.GPUTemp = getAMDOrIntelTemp("")
+			if !gpuMetrics.HasDedicatedVRAM {
+				if used, total, pct, ok := getDedicatedVRAMMetrics(); ok {
+					lt.cachedGPUMetrics.HasDedicatedVRAM = true
+					lt.cachedGPUMetrics.GPUMemUsed = used
+					lt.cachedGPUMetrics.GPUMemTotal = total
+					lt.cachedGPUMetrics.GPUMemUsage = pct
+				} else {
+					lt.cachedGPUMetrics.HasDedicatedVRAM = false
+					lt.cachedGPUMetrics.GPUMemUsed = 0
+					lt.cachedGPUMetrics.GPUMemTotal = 0
+					lt.cachedGPUMetrics.GPUMemUsage = 0
+				}
 			}
+			lt.lastGPUUpdate = time.Now()
+		}
+		gpuMetrics.GPUTemp = lt.cachedGPUMetrics.GPUTemp
+		if !gpuMetrics.HasDedicatedVRAM && lt.cachedGPUMetrics.HasDedicatedVRAM {
+			gpuMetrics.HasDedicatedVRAM = true
+			gpuMetrics.GPUMemUsed = lt.cachedGPUMetrics.GPUMemUsed
+			gpuMetrics.GPUMemTotal = lt.cachedGPUMetrics.GPUMemTotal
+			gpuMetrics.GPUMemUsage = lt.cachedGPUMetrics.GPUMemUsage
 		}
 	}
 	metrics.GPUMetrics = gpuMetrics
@@ -4454,12 +4465,69 @@ func (lt *LiveTracker) getLinuxDRMGPU() (LiveGPUMetrics, bool) {
 
 // LiveGPUMetrics holds real-time GPU stats (Exported)
 type LiveGPUMetrics struct {
-	HasGPU      bool
-	GPUUsage    float64
-	GPUMemUsage float64
-	GPUMemUsed  uint64  // MB or MHz (Intel)
-	GPUMemTotal uint64  // MB or MHz (Intel)
-	GPUTemp     float64 // °C
+	HasGPU           bool
+	HasDedicatedVRAM bool
+	GPUUsage         float64
+	GPUMemUsage      float64
+	GPUMemUsed       uint64  // MB or MHz (Intel)
+	GPUMemTotal      uint64  // MB or MHz (Intel)
+	GPUTemp          float64 // °C
+}
+
+// isDedicatedAMDGPU checks whether an AMD DRM card has dedicated VRAM rather than shared system RAM (APU).
+func isDedicatedAMDGPU(cardName string, vramTotalBytes uint64) bool {
+	if vramTotalBytes == 0 {
+		return false
+	}
+	if b, err := os.ReadFile(fmt.Sprintf("/sys/class/drm/%s/device/mem_info_vram_vendor", cardName)); err == nil {
+		vendor := strings.ToLower(strings.TrimSpace(string(b)))
+		if vendor != "" && vendor != "unknown" {
+			return true
+		}
+	}
+	// Fallback heuristic: discrete GPUs have VRAM >= half of GTT (APUs typically have small UMA carveouts vs large GTT)
+	if gttTotal, err := readSysfsUint64(fmt.Sprintf("/sys/class/drm/%s/device/mem_info_gtt_total", cardName)); err == nil && gttTotal > 0 {
+		return vramTotalBytes >= 2*1024*1024*1024 && vramTotalBytes >= gttTotal/2
+	}
+	return false
+}
+
+// getDedicatedVRAMMetrics returns live VRAM usage only when a dedicated GPU with discrete VRAM is present.
+func getDedicatedVRAMMetrics() (usedMB, totalMB uint64, usagePct float64, ok bool) {
+	if nv, err := getNvidiaGPUMetrics(); err == nil && nv.HasDedicatedVRAM && nv.GPUMemTotal > 0 {
+		return nv.GPUMemUsed, nv.GPUMemTotal, nv.GPUMemUsage, true
+	}
+	if runtime.GOOS != "linux" {
+		return 0, 0, 0, false
+	}
+	files, err := os.ReadDir("/sys/class/drm")
+	if err != nil {
+		return 0, 0, 0, false
+	}
+	for _, f := range files {
+		cardName := f.Name()
+		if !strings.HasPrefix(cardName, "card") || strings.Contains(cardName, "-") {
+			continue
+		}
+		// AMD dedicated VRAM
+		uVal, errU := readSysfsUint64(fmt.Sprintf("/sys/class/drm/%s/device/mem_info_vram_used", cardName))
+		tVal, errT := readSysfsUint64(fmt.Sprintf("/sys/class/drm/%s/device/mem_info_vram_total", cardName))
+		if errU == nil && errT == nil && isDedicatedAMDGPU(cardName, tVal) {
+			return uVal / (1024 * 1024), tVal / (1024 * 1024), (float64(uVal) / float64(tVal)) * 100.0, true
+		}
+		// Intel Arc discrete LMEM
+		for _, pair := range [][2]string{
+			{fmt.Sprintf("/sys/class/drm/%s/device/lmem_used_bytes", cardName), fmt.Sprintf("/sys/class/drm/%s/device/lmem_total_bytes", cardName)},
+			{fmt.Sprintf("/sys/class/drm/%s/device/tile0/memory0/used_bytes", cardName), fmt.Sprintf("/sys/class/drm/%s/device/tile0/memory0/total_bytes", cardName)},
+		} {
+			lu, errLU := readSysfsUint64(pair[0])
+			lt, errLT := readSysfsUint64(pair[1])
+			if errLU == nil && errLT == nil && lt > 0 {
+				return lu / (1024 * 1024), lt / (1024 * 1024), (float64(lu) / float64(lt)) * 100.0, true
+			}
+		}
+	}
+	return 0, 0, 0, false
 }
 
 func getAMDOrIntelTemp(cardName string) float64 {
@@ -5104,13 +5172,20 @@ func getGPUMetrics() (LiveGPUMetrics, error) {
 				if strings.Contains(vendorID, "1002") || driverName == "amdgpu" || driverName == "radeon" {
 					usage, memUsed, memTotal, memUsage, ok := getAMDGPUUsageAndMemory(cardName)
 					if ok {
+						isDedicated := isDedicatedAMDGPU(cardName, memTotal*1024*1024)
 						c := LiveGPUMetrics{
-							HasGPU:      true,
-							GPUUsage:    usage,
-							GPUMemUsed:  memUsed,
-							GPUMemTotal: memTotal,
-							GPUMemUsage: memUsage,
-							GPUTemp:     getAMDOrIntelTemp(cardName),
+							HasGPU:           true,
+							HasDedicatedVRAM: isDedicated,
+							GPUUsage:         usage,
+							GPUMemUsed:       memUsed,
+							GPUMemTotal:      memTotal,
+							GPUMemUsage:      memUsage,
+							GPUTemp:          getAMDOrIntelTemp(cardName),
+						}
+						if !isDedicated {
+							c.GPUMemUsed = 0
+							c.GPUMemTotal = 0
+							c.GPUMemUsage = 0
 						}
 						candidates = append(candidates, c)
 						continue
@@ -5122,12 +5197,13 @@ func getGPUMetrics() (LiveGPUMetrics, error) {
 					usage, memUsed, memTotal, memUsage, ok := getIntelGPUUsageAndMemory(cardName)
 					if ok {
 						c := LiveGPUMetrics{
-							HasGPU:      true,
-							GPUUsage:    usage,
-							GPUMemUsed:  memUsed,
-							GPUMemTotal: memTotal,
-							GPUMemUsage: memUsage,
-							GPUTemp:     getAMDOrIntelTemp(cardName),
+							HasGPU:           true,
+							HasDedicatedVRAM: memTotal > 0, // Intel only populates memTotal for discrete lmem
+							GPUUsage:         usage,
+							GPUMemUsed:       memUsed,
+							GPUMemTotal:      memTotal,
+							GPUMemUsage:      memUsage,
+							GPUTemp:          getAMDOrIntelTemp(cardName),
 						}
 						candidates = append(candidates, c)
 						continue
@@ -5263,8 +5339,12 @@ func getNvidiaGPUMetrics() (LiveGPUMetrics, error) {
 			if err4 == nil {
 				metrics.GPUMemUsed = memUsed
 			}
-			if err5 == nil {
+			if err5 == nil && memTotal > 0 {
+				metrics.HasDedicatedVRAM = true
 				metrics.GPUMemTotal = memTotal
+				if err4 == nil {
+					metrics.GPUMemUsage = (float64(memUsed) / float64(memTotal)) * 100.0
+				}
 			}
 		}
 	}
